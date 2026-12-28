@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Joystick Connection Tester</title>
+<style>
+:root{--bg:#12161b;--panel:#1b2128;--line:#2c353f;--text:#e8ecf1;--muted:#98a4b0;--accent:#3ea6ff;--ok:#38c172}
+@media (prefers-color-scheme:light){:root{--bg:#eef1f5;--panel:#fff;--line:#d3d9e0;--text:#1a2028;--muted:#5b6672;--accent:#0a6fd1;--ok:#1a8f4d}}
+*{box-sizing:border-box}
+body{margin:0;padding:14px;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,sans-serif;display:flex;justify-content:center}
+.wrap{width:100%;max-width:760px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:20px;margin:0}
+h2{font-size:15px;margin:0 0 8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.muted{color:var(--muted)}
+button{background:var(--panel);color:var(--text);border:1px solid var(--muted);border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button.main{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.on{border-color:var(--ok);color:var(--ok)}
+.sticks{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+canvas{width:100%;max-width:240px;aspect-ratio:1;display:block;margin:0 auto 8px}
+.dirs{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-bottom:10px}
+.dirs span,.chip{border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted);transition:all .12s}
+.dirs span.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.lbl{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}
+.bar{height:10px;background:var(--line);border-radius:5px;position:relative;margin:4px 0 8px}
+.bar i{position:absolute;top:0;bottom:0;left:50%;width:0;background:var(--accent);border-radius:5px}
+label{font-size:13px;color:var(--muted);margin-right:10px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.tile{border:1px solid var(--line);border-radius:10px;padding:14px 8px;text-align:center;transition:all .12s}
+.tile small{display:block;color:var(--muted)}
+.tile.on{background:var(--ok);border-color:var(--ok);color:#fff;transform:scale(.94)}
+.tile.on small{color:#fff}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip::before{content:"Waiting - "}
+.chip.ok{border-color:var(--ok);color:var(--ok)}
+.chip.ok::before{content:"OK - "}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Joystick connection tester</h1>
+  <div class="row">
+    <button class="main" id="conn">Connect ESP32</button>
+    <button id="rc">Recenter</button>
+    <button id="demo">Demo animation</button>
+    <span id="stat" class="muted">Not connected</span>
+  </div>
+  <div class="sticks" id="sticks"></div>
+  <div class="card"><h2>Buttons</h2><div class="tiles" id="tiles"></div></div>
+  <div class="card">
+    <h2>Connection checklist</h2>
+    <div class="chips" id="chips"></div>
+    <p class="muted">Push each stick fully left, right, up and down, click each stick, and press each button. A wire is good when its item turns OK. If a stick moves the wrong way on screen, tick its Invert box.</p>
+  </div>
+</div>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const SN = [{ n: 'Stick 1', x: 32, y: 34, s: 14 }, { n: 'Stick 2', x: 35, y: 33, s: 13 }];
+  const BN = [{ n: 'Mode', p: 27 }, { n: 'Boost', p: 26 }, { n: 'Arm', p: 25 }, { n: 'Spare', p: 4 }];
+  const st = SN.map(() => ({ rx: 2048, ry: 2048, x: 0, y: 0, sw: 0, pr: 0, trail: [], cen: [2048, 2048], rng: [[4096, 0], [4096, 0]], swSeen: false }));
+  const bs = BN.map(() => ({ on: 0, seen: false }));
+  let cal = [], demo = false, lines = 0, hz = 0, live = false;
+
+  SN.forEach((s, i) => {
+    const d = document.createElement('div');
+    d.className = 'card';
+    d.innerHTML = '<h2>' + s.n + '</h2><canvas id="c' + i + '" width="240" height="240"></canvas>' +
+      '<div class="dirs" id="d' + i + '"><span>Up</span><span>Down</span><span>Left</span><span>Right</span><span>Click</span></div>' +
+      '<div class="lbl"><span>Left / Right (GPIO ' + s.x + ')</span><b id="vx' + i + '">0</b></div><div class="bar"><i id="bx' + i + '"></i></div>' +
+      '<div class="lbl"><span>Up / Down (GPIO ' + s.y + ')</span><b id="vy' + i + '">0</b></div><div class="bar"><i id="by' + i + '"></i></div>' +
+      '<label><input type="checkbox" id="ix' + i + '"> Invert left/right</label><label><input type="checkbox" id="iy' + i + '"> Invert up/down</label>';
+    $('sticks').appendChild(d);
+  });
+  BN.forEach((b, i) => {
+    const t = document.createElement('div');
+    t.className = 'tile'; t.id = 't' + i;
+    t.innerHTML = b.n + '<small>GPIO ' + b.p + '</small>';
+    $('tiles').appendChild(t);
+  });
+  const CK = [];
+  SN.forEach((s, i) => {
+    CK.push({ l: s.n + ' left/right (GPIO ' + s.x + ')', f: () => st[i].rng[0][1] - st[i].rng[0][0] > 1200 });
+    CK.push({ l: s.n + ' up/down (GPIO ' + s.y + ')', f: () => st[i].rng[1][1] - st[i].rng[1][0] > 1200 });
+    CK.push({ l: s.n + ' click (GPIO ' + s.s + ')', f: () => st[i].swSeen });
+  });
+  BN.forEach((b, i) => CK.push({ l: b.n + ' button (GPIO ' + b.p + ')', f: () => bs[i].seen }));
+  CK.forEach(c => { c.e = document.createElement('span'); c.e.className = 'chip'; c.e.textContent = c.l; $('chips').appendChild(c.e); });
+
+  function norm(raw, c) {
+    if (c < 200 || c > 3900) c = 2048;
+    const v = raw >= c ? (raw - c) / (4095 - c) : (raw - c) / c;
+    return Math.max(-1, Math.min(1, v));
+  }
+  const dz = v => Math.abs(v) < 0.06 ? 0 : v;
+
+  function feed(R, sw, b) {
+    R.forEach((r, i) => {
+      const s = st[i];
+      for (let a = 0; a < 2; a++) {
+        s.rng[a][0] = Math.min(s.rng[a][0], r[a]);
+        s.rng[a][1] = Math.max(s.rng[a][1], r[a]);
+      }
+      s.rx = r[0]; s.ry = r[1]; s.sw = sw[i];
+      if (sw[i]) s.swSeen = true;
+    });
+    b.forEach((v, k) => { bs[k].on = v; if (v) bs[k].seen = true; });
+  }
+
+  // Line from the sketch: J,s1y,s1x,s2x,s2y,mode,boost,arm,sw1,sw2,spare
+  function handle(line) {
+    if (line[0] !== 'J') return;
+    const p = line.split(',').map(Number);
+    if (p.length < 11 || p.slice(1).some(Number.isNaN)) return;
+    lines++;
+    const R = [[p[2], p[1]], [p[3], p[4]]];
+    if (cal) {
+      cal.push(R);
+      if (cal.length >= 20) {
+        st.forEach((s, i) => {
+          s.cen = [0, 1].map(a => cal.reduce((t, r) => t + r[i][a], 0) / cal.length);
+          s.rng = [[4096, 0], [4096, 0]];
+        });
+        cal = null; live = true;
+      }
+      return;
+    }
+    feed(R, [p[8], p[9]], [p[5], p[6], p[7], p[10]]);
+  }
+
+  async function connect() {
+    if (!('serial' in navigator)) { $('stat').textContent = 'Web Serial needs Chrome or Edge on a laptop.'; return; }
+    try {
+      const port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      demo = false; $('demo').classList.remove('on');
+      cal = []; live = false;
+      const dec = new TextDecoderStream();
+      port.readable.pipeTo(dec.writable);
+      const reader = dec.readable.getReader();
+      let buf = '';
+      for (;;) {
+        const r = await reader.read();
+        if (r.done) break;
+        buf += r.value;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, i).trim()); buf = buf.slice(i + 1); }
+      }
+    } catch (e) {
+      $('stat').textContent = 'Port error: ' + e.message + ' (close the Serial Monitor first)';
+    }
+  }
+  $('conn').onclick = connect;
+  $('rc').onclick = () => { cal = []; live = false; };
+  $('demo').onclick = () => { demo = !demo; $('demo').classList.toggle('on', demo); };
+  setInterval(() => { hz = lines; lines = 0; }, 1000);
+
+  const col = {};
+  function draw(i) {
+    const s = st[i], g = $('c' + i).getContext('2d'), m = 120, R = 104;
+    g.clearRect(0, 0, 240, 240);
+    g.strokeStyle = col.line; g.lineWidth = 2;
+    g.beginPath(); g.arc(m, m, R, 0, 6.283); g.stroke();
+    g.beginPath(); g.arc(m, m, R * 0.12, 0, 6.283); g.stroke();
+    g.beginPath(); g.moveTo(m - R, m); g.lineTo(m + R, m); g.moveTo(m, m - R); g.lineTo(m, m + R); g.stroke();
+    s.trail.push([s.x, s.y]);
+    if (s.trail.length > 16) s.trail.shift();
+    s.trail.forEach((t, k) => {
+      g.globalAlpha = k / s.trail.length * 0.35; g.fillStyle = col.accent;
+      g.beginPath(); g.arc(m + t[0] * R * 0.88, m - t[1] * R * 0.88, 10, 0, 6.283); g.fill();
+    });
+    g.globalAlpha = 1;
+    const px = m + s.x * R * 0.88, py = m - s.y * R * 0.88, rad = 16 - 5 * s.pr;
+    if (s.pr > 0.05) {
+      g.strokeStyle = col.ok; g.lineWidth = 3; g.globalAlpha = s.pr;
+      g.beginPath(); g.arc(px, py, rad + 8 + 6 * s.pr, 0, 6.283); g.stroke(); g.globalAlpha = 1;
+    }
+    g.fillStyle = s.pr > 0.5 ? col.ok : col.accent;
+    g.beginPath(); g.arc(px, py, rad, 0, 6.283); g.fill();
+  }
+  function bar(id, v) {
+    const w = Math.abs(v) * 50, e = $(id);
+    e.style.width = w + '%'; e.style.left = (v >= 0 ? 50 : 50 - w) + '%';
+  }
+
+  function frame() {
+    const cs = getComputedStyle(document.documentElement);
+    ['line', 'accent', 'ok'].forEach(k => { col[k] = cs.getPropertyValue('--' + k).trim(); });
+    if (demo) {
+      const t = performance.now() / 1000, a = (f, ph) => 2048 + Math.sin(t * f + ph) * 1900;
+      const pulse = (f, ph) => Math.sin(t * f + ph) > 0.85 ? 1 : 0;
+      feed([[a(1.1, 0), a(1.7, 1)], [a(1.3, 2), a(0.9, 3)]], [pulse(0.8, 0), pulse(0.7, 1)],
+        [pulse(0.9, 0), pulse(1.1, 2), pulse(0.6, 4), pulse(1.3, 1)]);
+      st.forEach(s => { s.cen = [2048, 2048]; });
+    }
+    st.forEach((s, i) => {
+      const nx = norm(s.rx, s.cen[0]) * ($('ix' + i).checked ? -1 : 1);
+      const ny = -norm(s.ry, s.cen[1]) * ($('iy' + i).checked ? -1 : 1);
+      s.x += (dz(nx) - s.x) * 0.35; s.y += (dz(ny) - s.y) * 0.35; s.pr += (s.sw - s.pr) * 0.4;
+      bar('bx' + i, s.x); bar('by' + i, s.y);
+      $('vx' + i).textContent = s.rx; $('vy' + i).textContent = s.ry;
+      const d = $('d' + i).children;
+      d[0].classList.toggle('on', s.y > 0.4); d[1].classList.toggle('on', s.y < -0.4);
+      d[2].classList.toggle('on', s.x < -0.4); d[3].classList.toggle('on', s.x > 0.4);
+      d[4].classList.toggle('on', !!s.sw);
+      draw(i);
+    });
+    bs.forEach((b, i) => $('t' + i).classList.toggle('on', !!b.on));
+    let ok = 0;
+    CK.forEach(c => { const v = c.f(); if (v) ok++; c.e.classList.toggle('ok', v); });
+    $('stat').textContent = demo ? 'Demo animation running' : cal ? 'Centering: leave both sticks still...' :
+      live ? 'Live, ' + hz + ' readings per second. ' + ok + ' of ' + CK.length + ' checks OK' : 'Not connected';
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
