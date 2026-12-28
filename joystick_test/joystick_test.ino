@@ -2,8 +2,8 @@
 // Streams one line per reading over USB serial at 115200 baud:
 // J,s1_updown,s1_leftright,s2_leftright,s2_updown,mode,boost,arm,s1_click,s2_click,spare
 
-const int AX[4]  = {34, 32, 35, 33};      // s1 up/down, s1 left/right, s2 left/right, s2 up/down
-const int BTN[6] = {27, 26, 25, 14, 13, 4}; // mode, boost, arm, s1 click, s2 click, spare
+const int AX[4]  = {33, 35, 32, 34};        // left stick up/down, left/right, right stick left/right, up/down
+const int BTN[6] = {27, 26, 25, 13, 14, 4}; // mode, boost, arm, left stick click, right stick click, spare
 
 void setup() {
   Serial.begin(115200);
