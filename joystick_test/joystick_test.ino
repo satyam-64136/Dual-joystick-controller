@@ -14,7 +14,7 @@ void setup() {
 
 void loop() {
   Serial.print("J");
-  for (int i = 0; i < 4; i++) { Serial.print(','); Serial.print(analogRead(AX[i])); }
+  for (int i = 0; i < 4; i++) { Serial.print(','); Serial.print(4095 - analogRead(AX[i])); }
   for (int i = 0; i < 6; i++) { Serial.print(','); Serial.print(!digitalRead(BTN[i])); }  // 1 = pressed
   Serial.println();
   delay(20);                              // about 50 readings per second
