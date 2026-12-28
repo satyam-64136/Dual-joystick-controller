@@ -44,6 +44,7 @@ label{font-size:13px;color:var(--muted);margin-right:10px}
   <h1>Joystick connection tester</h1>
   <div class="row">
     <button class="main" id="conn">Connect ESP32</button>
+    <button id="disc">Disconnect</button>
     <button id="rc">Recenter</button>
     <button id="demo">Demo animation</button>
     <span id="stat" class="muted">Not connected</span>
@@ -131,16 +132,28 @@ label{font-size:13px;color:var(--muted);margin-right:10px}
     feed(R, [p[8], p[9]], [p[5], p[6], p[7], p[10]]);
   }
 
+  let port = null, reader = null, pipeDone = null, closing = false, err = '';
+  async function disconnect() {
+    if (!port || closing) return;
+    closing = true;
+    try { if (reader) await reader.cancel(); } catch (e) {}
+    try { if (pipeDone) await pipeDone; } catch (e) {}
+    try { await port.close(); } catch (e) {}
+    port = null; reader = null; pipeDone = null; closing = false;
+    live = false; cal = null;
+  }
   async function connect() {
-    if (!('serial' in navigator)) { $('stat').textContent = 'Web Serial needs Chrome or Edge on a laptop.'; return; }
+    if (port) return;
+    if (!('serial' in navigator)) { err = 'Web Serial needs Chrome or Edge on a laptop.'; return; }
+    err = '';
     try {
-      const port = await navigator.serial.requestPort();
+      port = await navigator.serial.requestPort();
       await port.open({ baudRate: 115200 });
       demo = false; $('demo').classList.remove('on');
       cal = []; live = false;
       const dec = new TextDecoderStream();
-      port.readable.pipeTo(dec.writable);
-      const reader = dec.readable.getReader();
+      pipeDone = port.readable.pipeTo(dec.writable).catch(() => {});
+      reader = dec.readable.getReader();
       let buf = '';
       for (;;) {
         const r = await reader.read();
@@ -150,10 +163,12 @@ label{font-size:13px;color:var(--muted);margin-right:10px}
         while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, i).trim()); buf = buf.slice(i + 1); }
       }
     } catch (e) {
-      $('stat').textContent = 'Port error: ' + e.message + ' (close the Serial Monitor first)';
+      if (!closing) err = 'Port error: ' + e.message + ' (close the Serial Monitor first)';
     }
+    if (port && !closing) await disconnect();
   }
   $('conn').onclick = connect;
+  $('disc').onclick = disconnect;
   $('rc').onclick = () => { cal = []; live = false; };
   $('demo').onclick = () => { demo = !demo; $('demo').classList.toggle('on', demo); };
   setInterval(() => { hz = lines; lines = 0; }, 1000);
@@ -212,7 +227,7 @@ label{font-size:13px;color:var(--muted);margin-right:10px}
     let ok = 0;
     CK.forEach(c => { const v = c.f(); if (v) ok++; c.e.classList.toggle('ok', v); });
     $('stat').textContent = demo ? 'Demo animation running' : cal ? 'Centering: leave both sticks still...' :
-      live ? 'Live, ' + hz + ' readings per second. ' + ok + ' of ' + CK.length + ' checks OK' : 'Not connected';
+      live ? 'Live, ' + hz + ' readings per second. ' + ok + ' of ' + CK.length + ' checks OK' : (err || 'Not connected. The port is free, so you can upload code.');
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
